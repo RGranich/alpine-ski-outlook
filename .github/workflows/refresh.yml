@@ -4,7 +4,7 @@ on:
   schedule:
     - cron: '15 3,4,16,17 * * *'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: alpine-refresh
   cancel-in-progress: false
@@ -12,11 +12,15 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.gate.outputs.run }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          ref: main
+          fetch-depth: 0
       - name: Check Swiss local time
         id: gate
         env:
@@ -28,6 +32,10 @@ jobs:
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: '3.12'
       - name: Refresh and validate
         if: steps.gate.outputs.run == 'true'
         run: python refresh.py
@@ -39,5 +47,26 @@ jobs:
           git add docs/forecast.json
           if ! git diff --cached --quiet; then
             git commit -m "Refresh Alpine forecast"
-            git push
+            git fetch origin main
+            git rebase origin/main
+            git push origin HEAD:main
           fi
+      - name: Upload Pages artifact
+        if: steps.gate.outputs.run == 'true' && github.event.repository.private == false
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+  deploy:
+    needs: refresh
+    if: needs.refresh.outputs.publish == 'true' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
