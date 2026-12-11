@@ -44,7 +44,9 @@ jobs:
         run: |
           git config user.name 'Alpine forecast bot'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/forecast.json
+          mkdir -p archive
+          python -c 'import json, pathlib; p=pathlib.Path("docs/forecast.json"); d=json.loads(p.read_text()); stamp=d["generated_utc"][:19].replace(":","")+"Z"; out=pathlib.Path("archive")/(stamp+".json"); out.write_bytes(p.read_bytes()) if not out.exists() else None'
+          git add docs/forecast.json archive/
           if ! git diff --cached --quiet; then
             git commit -m "Refresh Alpine forecast"
             git fetch origin main
