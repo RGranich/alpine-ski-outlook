@@ -121,8 +121,14 @@ def summarize(now,days,config,om,snow,swiss,issue,slf):
             layers=[[v.get(k) for k in ("low","mid","high")] for v in s]
             good=all(all(v is not None for v in a) for a in layers)
             cloud=avg([max(a) for a in layers]) if good else avg([v.get("cloud") for v in o])
-            a=s if good else o
-            blocks.append({"start":start,"cloud":cloud,"cloud_source":"MeteoSwiss max layer proxy" if good else "Open-Meteo total cloud","temp":avg([x.get("temp") for x in a]),"freeze":avg([x.get("freeze") for x in a]),"wind":avg([x.get("wind") for x in a]),"gust":limits([x.get("gust") for x in a],max),"sun_min":total([x.get("sun_min") for x in a]),"issue":issue if good else None})
+            # Cloud and freezing level are instantaneous samples at start and start+1.
+            # Hourly accumulations/means are end-labelled: start+1 and start+2.
+            ends=[d+"T%02d:00"%h for h in range(start+1,start+3)]
+            se=[swiss.get(t,{}) for t in ends]
+            oe=[om.get(t,{}) for t in ends]
+            a=se if good else oe
+            inst=s if good else o
+            blocks.append({"start":start,"cloud":cloud,"cloud_source":"MeteoSwiss max layer proxy" if good else "Open-Meteo total cloud","cloud_models":{"meteoswiss_max_layer":avg([max(x) for x in layers]) if good else None,"open_meteo_total":avg([x.get("cloud") for x in o])},"temp":avg([x.get("temp") for x in (se if good else o)]),"freeze":avg([x.get("freeze") for x in inst]),"wind":avg([x.get("wind") for x in (se if good else o)]),"gust":limits([x.get("gust") for x in a],max),"sun_min":total([x.get("sun_min") for x in a]),"sun_models":{"meteoswiss":total([x.get("sun_min") for x in se]),"open_meteo":total([x.get("sun_min") for x in oe])},"issue":issue if good else None})
         # Forecast snow is a full local calendar-day estimate, independent of cloud source.
         v=snow.get(d)
         r["weather"][d]={"blocks":blocks,"snow_cm":v if v is not None and v>=0 else None,"snow_source":"Open-Meteo best_match model estimate"}
@@ -143,7 +149,7 @@ def main():
         resorts.append(summarize(now,days,cfg,om,snow,swiss.get(cfg[6],{}),issue,slf))
     if not any(b["cloud"] is not None for r in resorts for d in r["weather"].values() for b in d["blocks"]):
         raise SystemExit("No valid forecast data; retaining last good file")
-    result={"generated_utc":now.isoformat(),"days":days,"resorts":resorts,"warnings":errors,"swiss_issue":issue,"version":1}
+    result={"generated_utc":now.isoformat(),"days":days,"resorts":resorts,"warnings":errors,"swiss_issue":issue,"version":2}
     OUT.parent.mkdir(exist_ok=True)
     tmp=OUT.with_suffix(".tmp");tmp.write_text(json.dumps(result,ensure_ascii=False,allow_nan=False),encoding="utf-8");tmp.replace(OUT)
     print("Forecast generated:",len(resorts),"resorts;",len(errors),"source warnings")
