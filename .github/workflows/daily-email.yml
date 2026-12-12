@@ -1,0 +1,53 @@
+name: Daily Alpine email
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4,5 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: alpine-email
+  cancel-in-progress: false
+jobs:
+  email:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify published forecast and send
+        env:
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          python - <<'PY'
+          import os, json, urllib.request
+          from datetime import datetime, timezone
+          from zoneinfo import ZoneInfo
+          tz = ZoneInfo('Europe/Zurich')
+          now = datetime.now(tz)
+          if os.environ['EVENT'] != 'workflow_dispatch' and now.hour != 6:
+              print('Outside Swiss morning window')
+              raise SystemExit(0)
+          url = 'https://rgranich.github.io/alpine-ski-outlook/'
+          with urllib.request.urlopen(url, timeout=30) as r:
+              if r.status != 200: raise RuntimeError('Website unavailable')
+          lines = [url]
+          try:
+              with urllib.request.urlopen(url+'forecast.json', timeout=30) as r:
+                  d = json.load(r)
+              stamp = datetime.fromisoformat(d['generated_utc'].replace('Z','+00:00'))
+              age = (now-stamp).total_seconds()/3600
+              lines.append('Latest published update: '+stamp.astimezone(tz).strftime('%d %B %Y, %H:%M %Z'))
+              if age > 12 or age < 0 or stamp.astimezone(tz).date() != now.date():
+                  lines.append('STALE DATA: morning refresh not confirmed. Do not rely on this forecast alone.')
+              else:
+                  lines.append('Forecast timestamp is current. Check resort openings and local conditions before travel.')
+              lines.append('Forecast completeness and skiing opportunities: not independently validated; consult the website for available data.')
+          except Exception:
+              lines.append('Forecast data unavailable or invalid. No skiing recommendation can be made.')
+          payload = {'sender':{'name':'Alpine Ski Outlook','email':'rgranich@gmail.com'},'to':[{'email':'rgranich@gmail.com'}],'subject':'Alpine Ski Outlook | Daily update','textContent':'\n\n'.join(lines)}
+          req = urllib.request.Request('https://api.brevo.com/v3/smtp/email',data=json.dumps(payload).encode(),headers={'api-key':os.environ['BREVO_API_KEY'],'Content-Type':'application/json','Accept':'application/json'},method='POST')
+          with urllib.request.urlopen(req,timeout=30) as r:
+              result=json.load(r)
+              if not result.get('messageId'): raise RuntimeError('No Brevo message ID returned')
+              print('Brevo accepted email')
+          PY
