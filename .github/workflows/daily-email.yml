@@ -2,7 +2,8 @@ name: Daily Alpine email
 on:
   workflow_dispatch:
   schedule:
-    - cron: '30 4,5 * * *'
+    - cron: '30 6 * * *'
+      timezone: 'Europe/Zurich'
 permissions:
   contents: read
 concurrency:
@@ -24,9 +25,6 @@ jobs:
           from zoneinfo import ZoneInfo
           tz = ZoneInfo('Europe/Zurich')
           now = datetime.now(tz)
-          if os.environ['EVENT'] != 'workflow_dispatch' and now.hour != 6:
-              print('Outside Swiss morning window')
-              raise SystemExit(0)
           url = 'https://rgranich.github.io/alpine-ski-outlook/'
           with urllib.request.urlopen(url, timeout=30) as r:
               if r.status != 200: raise RuntimeError('Website unavailable')
@@ -41,7 +39,23 @@ jobs:
                   lines.append('STALE DATA: morning refresh not confirmed. Do not rely on this forecast alone.')
               else:
                   lines.append('Forecast timestamp is current. Check resort openings and local conditions before travel.')
-              lines.append('Forecast completeness and skiing opportunities: not independently validated; consult the website for available data.')
+              warnings = d.get('warnings') or []
+              if warnings: lines.append('PARTIAL DATA: '+'; '.join(map(str,warnings)))
+              if any(not r.get('observation') for r in d['resorts']):
+                  lines.append('PARTIAL DATA: recent snow observations unavailable for some resorts.')
+              candidates = []
+              if 0 <= age <= 12 and stamp.astimezone(tz).date() == now.date():
+                  for resort in d['resorts']:
+                      for i, day in enumerate(d['days']):
+                          if i == 0 or day < now.date().isoformat(): continue
+                          w = resort['weather'][day]
+                          snow = resort['weather'][d['days'][i-1]].get('snow_cm')
+                          blocks = w.get('blocks',[])
+                          if isinstance(snow,(int,float)) and snow >= 5 and len(blocks)==4 and all(isinstance(b.get('cloud'),(int,float)) and b['cloud']<=20 for b in blocks):
+                              candidates.append((day,-snow,resort['name']))
+                  if candidates:
+                      day, negsnow, name = min(candidates)
+                      lines.append(f'Potential opportunity: {name}, {day}. Modelled preceding-day snowfall {-negsnow:.1f} cm; all four daytime cloud estimates <=20%. Not observed conditions; check webcams and lift openings.')
           except Exception:
               lines.append('Forecast data unavailable or invalid. No skiing recommendation can be made.')
           payload = {'sender':{'name':'Alpine Ski Outlook','email':'rgranich@gmail.com'},'to':[{'email':'rgranich@gmail.com'}],'subject':'Alpine Ski Outlook | Daily update','textContent':'\n\n'.join(lines)}
