@@ -137,6 +137,7 @@ def main():
     now=dt.datetime.now(dt.timezone.utc); today=now.astimezone(TZ).date()
     days=[(today+dt.timedelta(days=i)).isoformat() for i in range(7)]
     errors=[]; issue=None; swiss={}
+    if "--no-swiss" in sys.argv: errors.append("MeteoSwiss bypassed for time-limited fallback; using Open-Meteo forecast")
     if "--no-swiss" not in sys.argv:
         try: issue,swiss=swiss_data(now)
         except Exception as e: errors.append("MeteoSwiss unavailable: "+type(e).__name__)
