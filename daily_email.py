@@ -43,7 +43,7 @@ def compose(data, now):
     fresh = 0 <= age <= 12 and stamp.astimezone(TZ).date() == today and today.isoformat() in days
     if not fresh:
         lines.append("STALE DATA: today's refresh is not confirmed. No skiing opportunity selected.")
-    elif stamp.astimezone(TZ).hour >= 6 and stamp.astimezone(TZ).minute >= 30:
+    elif (stamp.astimezone(TZ).hour, stamp.astimezone(TZ).minute) >= (6,30):
         lines.append("Forecast is current; publication may have been delayed.")
     warnings = data.get("warnings") or []
     if warnings:
