@@ -1,8 +1,16 @@
 name: Refresh Alpine forecast
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/refresh.yml'
+      - 'refresh.py'
+      - 'docs/index.html'
   schedule:
-    - cron: '15 3,4,16,17 * * *'
+    - cron: '5 4,5 * * *'
+      timezone: 'Europe/Zurich'
+    - cron: '15 18 * * *'
+      timezone: 'Europe/Zurich'
 permissions:
   contents: read
 concurrency:
@@ -11,41 +19,33 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     outputs:
-      publish: ${{ steps.gate.outputs.run }}
+      generated: ${{ steps.commit.outputs.generated }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-      - name: Check Swiss local time
-        id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          HOUR=$(TZ=Europe/Zurich date +%H)
-          if [ "$EVENT" = workflow_dispatch ] || [ "$HOUR" = 05 ] || [ "$HOUR" = 18 ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-python@v5
-        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.12'
       - name: Refresh and validate
-        if: steps.gate.outputs.run == 'true'
-        run: python refresh.py
+        run: |
+          if ! timeout 18m python refresh.py; then
+            echo "::warning::Primary refresh failed or timed out; trying the explicitly labelled fallback"
+            timeout 12m python refresh.py --no-swiss
+          fi
       - name: Commit validated forecast
-        if: steps.gate.outputs.run == 'true'
+        id: commit
         run: |
           git config user.name 'Alpine forecast bot'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           mkdir -p archive
           python -c 'import json, pathlib; p=pathlib.Path("docs/forecast.json"); d=json.loads(p.read_text()); stamp=d["generated_utc"][:19].replace(":","")+"Z"; out=pathlib.Path("archive")/(stamp+".json"); out.write_bytes(p.read_bytes()) if not out.exists() else None'
+          python -c 'import json; print("generated="+json.load(open("docs/forecast.json"))["generated_utc"])' >> "$GITHUB_OUTPUT"
           git add docs/forecast.json archive/
           if ! git diff --cached --quiet; then
             git commit -m "Refresh Alpine forecast"
@@ -54,13 +54,13 @@ jobs:
             git push origin HEAD:main
           fi
       - name: Upload Pages artifact
-        if: steps.gate.outputs.run == 'true' && github.event.repository.private == false
+        if: github.event.repository.private == false
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs
   deploy:
     needs: refresh
-    if: needs.refresh.outputs.publish == 'true' && github.event.repository.private == false
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -72,3 +72,25 @@ jobs:
       - name: Deploy website
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Verify live forecast timestamp
+        env:
+          EXPECTED: ${{ needs.refresh.outputs.generated }}
+        run: |
+          python - <<'PY'
+          import json, os, time, urllib.request
+          url = "https://rgranich.github.io/alpine-ski-outlook/"
+          for i in range(12):
+              try:
+                  with urllib.request.urlopen(url,timeout=15) as r:
+                      assert r.status==200
+                  with urllib.request.urlopen(url+"forecast.json?t="+str(time.time()),timeout=15) as r:
+                      actual=json.load(r)["generated_utc"]
+                  if actual==os.environ["EXPECTED"]:
+                      print("Verified published timestamp:",actual)
+                      break
+              except Exception as e:
+                  print("Publication check retry:",type(e).__name__)
+              time.sleep(10)
+          else:
+              raise SystemExit("Public forecast timestamp does not match this deployment")
+          PY
